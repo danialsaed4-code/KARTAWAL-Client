@@ -19,6 +19,9 @@ public final class TriggerBot {
     private static final CritBrain BRAIN = new CritBrain();
     private static boolean sprint_dropped;
     private static String last_hit = "";
+    // Counted from the player's height, the same way the server does it.
+    private static float fall_height;
+    private static double last_y = Double.NaN;
 
     private TriggerBot() {}
 
@@ -48,6 +51,7 @@ public final class TriggerBot {
             return;
         }
 
+        track_fall(player);
         CritBrain.Frame now = snapshot(mc, player, 0.5F);
         BRAIN.observe(now);
 
@@ -66,13 +70,34 @@ public final class TriggerBot {
         state = describe(now, target != null);
     }
 
+    // In crit mode the HUD names the first condition that holds the hit back.
     private static String describe(CritBrain.Frame now, boolean has_target) {
-        String mode = BRAIN.sweeping() ? "сплеши" : "криты";
-        if (has_target && !BRAIN.sweeping() && now.charge() >= CritBrain.CHARGE_READY
-                && !now.on_ground() && now.fall_distance() > 0.0F && now.sprinting()) {
-            return mode + " | мешает спринт";
-        }
-        return last_hit.isEmpty() ? mode : mode + " | был " + last_hit;
+        if (BRAIN.sweeping()) return last_hit.isEmpty() ? "сплеши" : "сплеши | был " + last_hit;
+        String why;
+        if (!has_target) why = "нет цели";
+        else if (now.crit_blocked()) why = "крит невозможен (вода/эффект)";
+        else if (now.on_ground()) why = "на земле";
+        else if (now.fall_distance() <= 0.0F) why = "взлёт";
+        else if (now.sprinting()) why = "мешает спринт";
+        else if (now.charge() < CritBrain.CHARGE_READY) why = "кулдаун";
+        else why = "удар";
+        return "криты | " + why + (last_hit.isEmpty() ? "" : " | был " + last_hit);
+    }
+
+    private static void track_fall(ClientPlayerEntity player) {
+        double y = player.getY();
+        if (player.isOnGround() || crit_blocked(player)) fall_height = 0.0F;
+        else if (y < last_y) fall_height += (float) (last_y - y);
+        last_y = y;
+    }
+
+    // Every state in which vanilla cannot produce a crit.
+    private static boolean crit_blocked(ClientPlayerEntity player) {
+        return player.isTouchingWater() || player.isClimbing() || player.hasVehicle()
+                || player.getAbilities().flying
+                || player.hasStatusEffect(StatusEffects.BLINDNESS)
+                || player.hasStatusEffect(StatusEffects.SLOW_FALLING)
+                || player.hasStatusEffect(StatusEffects.LEVITATION);
     }
 
     private static void reset() {
@@ -81,6 +106,8 @@ public final class TriggerBot {
         sprint_dropped = false;
         last_hit = "";
         state = "";
+        fall_height = 0.0F;
+        last_y = Double.NaN;
     }
 
     private static boolean can_attack(MinecraftClient mc) {
@@ -90,14 +117,8 @@ public final class TriggerBot {
     }
 
     private static CritBrain.Frame snapshot(MinecraftClient mc, ClientPlayerEntity player, float cooldown_base) {
-        // Every state in which vanilla cannot produce a crit.
-        boolean crit_blocked = player.isTouchingWater() || player.isClimbing() || player.hasVehicle()
-                || player.getAbilities().flying
-                || player.hasStatusEffect(StatusEffects.BLINDNESS)
-                || player.hasStatusEffect(StatusEffects.SLOW_FALLING)
-                || player.hasStatusEffect(StatusEffects.LEVITATION);
-        return new CritBrain.Frame(player.isOnGround(), mc.options.jumpKey.isPressed(), crit_blocked,
-                player.isSprinting(), player.getVelocity().y, player.fallDistance,
+        return new CritBrain.Frame(player.isOnGround(), mc.options.jumpKey.isPressed(), crit_blocked(player),
+                player.isSprinting(), player.getVelocity().y, fall_height,
                 player.getAttackCooldownProgress(cooldown_base));
     }
 
